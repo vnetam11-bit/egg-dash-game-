@@ -1,0 +1,6 @@
+{
+  "name": "Eggy Dash: Obstacle Party",
+  "description": "A cute and colorful 2D physics-based obstacle course game built with HTML5 Canvas. Jump over gaps, ride moving platforms, sprint across conveyor belts, and dodge spinning hammers before the 60-second timer runs out.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
