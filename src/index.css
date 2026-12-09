@@ -6,8 +6,8 @@
   #root {
     position: fixed;
     inset: 0;
-    width: 100vw;
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     height: 100dvh;
     margin: 0;
     padding: 0;
@@ -45,6 +45,6 @@
 }
 
 .bottom-controls {
-  margin-bottom: max(36px, 5vh);
+  bottom: 60px !important;
   padding-bottom: env(safe-area-inset-bottom);
 }

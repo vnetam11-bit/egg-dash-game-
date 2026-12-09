@@ -220,7 +220,7 @@ export default function App() {
 
   return (
     <div
-      className={`fixed inset-0 h-screen w-screen h-dvh w-dvw overflow-hidden bg-[#5cc8ff] select-none ${
+      className={`fixed inset-0 h-dvh w-dvw overflow-hidden bg-[#5cc8ff] select-none ${
         isActivelyPlaying ? 'cursor-none' : ''
       }`}
     >
@@ -313,7 +313,7 @@ export default function App() {
 
       {/* Standard Mobile Game Controls:
           Left & Right arrows grouped side-by-side (bottom left), Big Jump button (bottom right) */}
-      <div className="bottom-controls pointer-events-none absolute inset-x-0 bottom-0 z-15 flex items-end justify-between px-4 sm:px-6">
+      <div className="bottom-controls pointer-events-none absolute inset-x-0 z-15 flex items-end justify-between px-4 sm:px-6">
         {/* Bottom Left: Left & Right Arrows grouped side-by-side */}
         <div className="pointer-events-none mb-1 flex items-center gap-3.5 sm:gap-4">
           <button
