@@ -43,3 +43,8 @@
 .animate-urgent {
   animation: urgentPulse 0.55s ease-in-out infinite;
 }
+
+.bottom-controls {
+  margin-bottom: max(36px, 5vh);
+  padding-bottom: env(safe-area-inset-bottom);
+}

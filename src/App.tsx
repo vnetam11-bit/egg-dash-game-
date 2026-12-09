@@ -313,9 +313,9 @@ export default function App() {
 
       {/* Standard Mobile Game Controls:
           Left & Right arrows grouped side-by-side (bottom left), Big Jump button (bottom right) */}
-      <div className="pointer-events-none absolute inset-0 z-15">
+      <div className="bottom-controls pointer-events-none absolute inset-x-0 bottom-0 z-15 flex items-end justify-between px-4 sm:px-6">
         {/* Bottom Left: Left & Right Arrows grouped side-by-side */}
-        <div className="pointer-events-none absolute bottom-5 left-4 flex items-center gap-3.5 sm:bottom-6 sm:left-6 sm:gap-4">
+        <div className="pointer-events-none mb-1 flex items-center gap-3.5 sm:gap-4">
           <button
             type="button"
             aria-label="Move Left"
@@ -361,7 +361,7 @@ export default function App() {
           onPointerUp={handleJumpUp}
           onPointerCancel={handleJumpUp}
           onLostPointerCapture={handleJumpUp}
-          className={`pointer-events-auto absolute bottom-4 right-4 flex h-[88px] w-[88px] flex-col items-center justify-center rounded-full border-4 border-[#2b2d42] text-white transition-transform duration-75 touch-none sm:bottom-5 sm:right-6 sm:h-[94px] sm:w-[94px] ${
+          className={`pointer-events-auto flex h-[88px] w-[88px] flex-col items-center justify-center rounded-full border-4 border-[#2b2d42] text-white transition-transform duration-75 touch-none sm:h-[94px] sm:w-[94px] ${
             isActivelyPlaying ? 'cursor-none' : 'cursor-pointer'
           } ${
             jumpPressed
