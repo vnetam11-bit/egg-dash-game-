@@ -3,35 +3,63 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronLeft,
+  ChevronRight,
   Heart,
+  Infinity as InfinityIcon,
   Palette,
   RotateCcw,
+  Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { EggyGameEngine, HudSnapshot } from './game/engine';
 import { EggColorId, loadSavedEggColor, saveEggColor } from './game/eggColors';
-import { MAX_LIVES, MAX_TIME } from './game/level';
+import { MAX_LIVES } from './game/level';
+import {
+  getLevelConfig,
+  loadEndlessBest,
+  loadGameCompleted,
+  loadHighestUnlockedLevel,
+  saveEndlessBest,
+  saveGameCompleted,
+  saveHighestUnlockedLevel,
+  TOTAL_LEVELS,
+} from './game/progression';
 import { SoundManager } from './game/sound';
 import { VictoryConfetti } from './components/VictoryConfetti';
 import { CustomizeModal } from './components/CustomizeModal';
 
-const INITIAL_HUD: HudSnapshot = {
-  status: 'MENU',
-  lives: MAX_LIVES,
-  maxLives: MAX_LIVES,
-  timeLeft: MAX_TIME,
-  elapsedRunTime: 0,
-  progress: 0,
-  loseReason: '',
-};
+function createInitialHud(level: number): HudSnapshot {
+  const cfg = getLevelConfig(level, false, 1);
+  return {
+    status: 'MENU',
+    lives: MAX_LIVES,
+    maxLives: MAX_LIVES,
+    timeLeft: cfg.timeLimit,
+    timeLimit: cfg.timeLimit,
+    elapsedRunTime: 0,
+    progress: 0,
+    loseReason: '',
+    level: cfg.level,
+    isEndless: false,
+    endlessStage: 0,
+    tier: cfg.tier,
+  };
+}
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<EggyGameEngine | null>(null);
   const soundRef = useRef<SoundManager | null>(null);
 
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [highestUnlockedLevel, setHighestUnlockedLevel] = useState<number>(() =>
+    loadHighestUnlockedLevel()
+  );
+  const [selectedLevel, setSelectedLevel] = useState<number>(() => loadHighestUnlockedLevel());
+  const [gameCompleted, setGameCompleted] = useState<boolean>(() => loadGameCompleted());
+  const [endlessBest, setEndlessBest] = useState<number>(() => loadEndlessBest());
+  const [hud, setHud] = useState<HudSnapshot>(() => createInitialHud(loadHighestUnlockedLevel()));
   const [muted, setMuted] = useState(false);
   const [eggColor, setEggColor] = useState<EggColorId>(() => loadSavedEggColor());
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -44,6 +72,7 @@ export default function App() {
   const rightPointersRef = useRef<Set<number>>(new Set());
   const jumpPointersRef = useRef<Set<number>>(new Set());
   const customizeOpenRef = useRef(false);
+  const prevStatusRef = useRef<HudSnapshot['status']>('MENU');
 
   useEffect(() => {
     customizeOpenRef.current = customizeOpen;
@@ -63,13 +92,15 @@ export default function App() {
     soundRef.current = sound;
 
     const initialColor = loadSavedEggColor();
+    const initialLevel = loadHighestUnlockedLevel();
     const engine = new EggyGameEngine(
       canvas,
       sound,
       (snapshot) => {
         setHud(snapshot);
       },
-      initialColor
+      initialColor,
+      initialLevel
     );
     engineRef.current = engine;
     engine.startLoop();
@@ -95,10 +126,14 @@ export default function App() {
         engine.pressJump();
         setJumpPressed(true);
       }
-      if (
-        (e.key === 'Enter' || e.key === 'r' || e.key === 'R') &&
+      if (e.key === 'Enter' && engine.getStatus() === 'WIN') {
+        engine.nextLevel();
+      } else if (
+        (e.key === 'r' || e.key === 'R') &&
         (engine.getStatus() === 'WIN' || engine.getStatus() === 'LOSE')
       ) {
+        engine.startRun();
+      } else if (e.key === 'Enter' && engine.getStatus() === 'LOSE') {
         engine.startRun();
       }
     };
@@ -148,9 +183,51 @@ export default function App() {
     };
   }, []);
 
+  // Persist level unlocks & game completion when the player wins a level
+  useEffect(() => {
+    if (hud.status === 'WIN' && prevStatusRef.current !== 'WIN') {
+      if (hud.isEndless) {
+        const best = saveEndlessBest(hud.endlessStage);
+        setEndlessBest(best);
+      } else if (hud.level >= TOTAL_LEVELS) {
+        const nextHighest = saveHighestUnlockedLevel(TOTAL_LEVELS);
+        setHighestUnlockedLevel(nextHighest);
+        saveGameCompleted(true);
+        setGameCompleted(true);
+      } else {
+        const nextHighest = saveHighestUnlockedLevel(hud.level + 1);
+        setHighestUnlockedLevel(nextHighest);
+        setSelectedLevel(hud.level + 1);
+      }
+    }
+    prevStatusRef.current = hud.status;
+  }, [hud.status, hud.level, hud.isEndless, hud.endlessStage]);
+
   const handleStartOrRestart = () => {
     setCustomizeOpen(false);
     engineRef.current?.startRun();
+  };
+
+  const handleStartSelectedLevel = () => {
+    setCustomizeOpen(false);
+    engineRef.current?.startLevel(selectedLevel);
+  };
+
+  const handleNextLevel = () => {
+    setCustomizeOpen(false);
+    engineRef.current?.nextLevel();
+  };
+
+  const handleStartEndless = () => {
+    setCustomizeOpen(false);
+    engineRef.current?.startEndless(1);
+  };
+
+  const handleChangeSelectedLevel = (delta: number) => {
+    const next = Math.max(1, Math.min(highestUnlockedLevel, selectedLevel + delta));
+    if (next === selectedLevel) return;
+    setSelectedLevel(next);
+    engineRef.current?.previewLevel(next);
   };
 
   const handleSelectColor = (color: EggColorId) => {
@@ -253,22 +330,40 @@ export default function App() {
           })}
         </div>
 
-        {/* Top Center: 60-Second Countdown Timer + Course Progress */}
+        {/* Top Center: Level Indicator + Countdown Timer + Course Progress */}
         <div
-          className={`absolute left-1/2 top-3 -translate-x-1/2 rounded-2xl border-[3px] px-5 py-1.5 text-center shadow-[0_4px_0_rgba(43,45,66,0.22)] sm:top-4 ${
+          className={`absolute left-1/2 top-2.5 -translate-x-1/2 rounded-2xl border-[3px] px-4 py-1.5 text-center shadow-[0_4px_0_rgba(43,45,66,0.22)] sm:top-3.5 sm:px-5 ${
             isUrgent
               ? 'animate-urgent border-[#e03131] bg-[#ffe3e3]'
               : 'border-[#2b2d42] bg-[#fff9db]'
           }`}
         >
+          <div className="flex items-center justify-center gap-1.5">
+            <span className="font-display text-xs font-bold tracking-wide text-[#2b2d42] sm:text-sm">
+              {hud.isEndless ? `Endless #${hud.endlessStage}` : `Level ${hud.level}`}
+            </span>
+            <span
+              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                hud.tier === 'Easy'
+                  ? 'bg-[#d3f9d8] text-[#2b8a3e]'
+                  : hud.tier === 'Medium'
+                    ? 'bg-[#fff3bf] text-[#d9480f]'
+                    : hud.tier === 'Hard'
+                      ? 'bg-[#ffe3e3] text-[#c92a2a]'
+                      : 'bg-[#f3d9fa] text-[#862e9c]'
+              }`}
+            >
+              {hud.tier}
+            </span>
+          </div>
           <div
-            className={`font-display tabular-nums text-2xl font-bold leading-tight sm:text-3xl ${
+            className={`font-display tabular-nums text-xl font-bold leading-tight sm:text-2xl ${
               isUrgent ? 'text-[#e03131]' : 'text-[#2b2d42]'
             }`}
           >
             {hud.timeLeft.toFixed(1)}s
           </div>
-          <div className="mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-[#2b2d42]/15 sm:w-28">
+          <div className="mt-0.5 h-1.5 w-24 overflow-hidden rounded-full bg-[#2b2d42]/15 sm:w-28">
             <div
               className="h-full rounded-full bg-gradient-to-r from-[#ff922b] to-[#ff4d8d] transition-[width] duration-75"
               style={{ width: `${hud.progress}%` }}
@@ -375,70 +470,162 @@ export default function App() {
       </div>
 
       {/* Start Overlay */}
-      {hud.status === 'MENU' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#18223e]/35 p-5 backdrop-blur-[2px]">
-          <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
-            <p className="text-xs font-bold tracking-wider text-slate-500">OBSTACLE COURSE</p>
-            <h1 className="font-display mt-1 text-4xl font-bold text-[#2b2d42]">Eggy Dash!</h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
-              Jump over gaps, ride moving platforms, sprint on conveyor belts, and dodge spinning
-              hammers to reach the finish line in 60 seconds.
-            </p>
-            <button
-              type="button"
-              onClick={handleStartOrRestart}
-              className="font-display mt-5 w-full cursor-pointer whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#ffd43b] px-6 py-3.5 text-xl font-bold text-[#2b2d42] shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#ffdf5e] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
-            >
-              Start Run
-            </button>
-            <button
-              type="button"
-              onClick={() => setCustomizeOpen(true)}
-              className="font-display mt-3 flex w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-2xl border-[3px] border-[#2b2d42] bg-white px-5 py-2.5 text-base font-bold text-[#2b2d42] shadow-[0_4px_0_rgba(43,45,66,0.22)] transition-transform hover:bg-slate-50 active:translate-y-0.5"
-            >
-              <Palette className="h-4 w-4" strokeWidth={2.5} />
-              <span>Customize</span>
-            </button>
-            <p className="mt-3.5 text-xs text-slate-500">
-              Move: Arrow Keys / Touch · Jump: Spacebar / Jump Button
-            </p>
-          </div>
-        </div>
-      )}
+      {hud.status === 'MENU' && (() => {
+        const selectedCfg = getLevelConfig(selectedLevel, false, 1);
+        return (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#18223e]/35 p-5 backdrop-blur-[2px]">
+            <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-6 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
+              <p className="text-xs font-bold tracking-wider text-slate-500">
+                20-LEVEL OBSTACLE COURSE
+              </p>
+              <h1 className="font-display mt-1 text-4xl font-bold text-[#2b2d42]">Eggy Dash!</h1>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                Conquer all 20 levels—from gentle warmups to high-speed gauntlets—to unlock Endless
+                Mode!
+              </p>
 
-      {/* Win Screen: "You Qualified!" with Confetti */}
+              {/* Unlocked Level Selector */}
+              <div className="mt-4 flex items-center justify-between rounded-2xl border-[3px] border-[#2b2d42] bg-[#f8f9fa] px-2.5 py-2">
+                <button
+                  type="button"
+                  onClick={() => handleChangeSelectedLevel(-1)}
+                  disabled={selectedLevel <= 1}
+                  aria-label="Previous level"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-[#2b2d42] bg-white text-[#2b2d42] transition-transform active:translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-5 w-5" strokeWidth={2.75} />
+                </button>
+                <div className="text-center">
+                  <div className="font-display text-lg font-bold text-[#2b2d42]">
+                    Level {selectedLevel} <span className="text-sm text-slate-400">/ {TOTAL_LEVELS}</span>
+                  </div>
+                  <div className="text-xs font-semibold text-slate-500">
+                    {selectedCfg.tier} · {selectedCfg.timeLimit}s Timer
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleChangeSelectedLevel(1)}
+                  disabled={selectedLevel >= highestUnlockedLevel}
+                  aria-label="Next unlocked level"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-[#2b2d42] bg-white text-[#2b2d42] transition-transform active:translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronRight className="h-5 w-5" strokeWidth={2.75} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleStartSelectedLevel}
+                className="font-display mt-4 w-full cursor-pointer whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#ffd43b] px-6 py-3.5 text-xl font-bold text-[#2b2d42] shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#ffdf5e] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
+              >
+                Play Level {selectedLevel}
+              </button>
+
+              {gameCompleted && (
+                <button
+                  type="button"
+                  onClick={handleStartEndless}
+                  className="font-display mt-2.5 flex w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-2xl border-[3px] border-[#2b2d42] bg-[#da77f2] px-5 py-2.5 text-base font-bold text-white shadow-[0_4px_0_rgba(43,45,66,0.28)] transition-transform hover:bg-[#e599f7] active:translate-y-0.5"
+                >
+                  <InfinityIcon className="h-5 w-5" strokeWidth={2.75} />
+                  <span>Play Endless Mode</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setCustomizeOpen(true)}
+                className="font-display mt-2.5 flex w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-2xl border-[3px] border-[#2b2d42] bg-white px-5 py-2.5 text-base font-bold text-[#2b2d42] shadow-[0_4px_0_rgba(43,45,66,0.22)] transition-transform hover:bg-slate-50 active:translate-y-0.5"
+              >
+                <Palette className="h-4 w-4" strokeWidth={2.5} />
+                <span>Customize</span>
+              </button>
+              <p className="mt-3 text-xs text-slate-500">
+                Unlocked: Level {highestUnlockedLevel} / {TOTAL_LEVELS}
+                {endlessBest > 0 ? ` · Endless Best: #${endlessBest}` : ''}
+              </p>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Win Screen: Level 1-19 -> "Next Level", Level 20 -> "Congratulations! You beat the game" + "Play Endless Mode", Endless -> infinite "Next Level" */}
       {hud.status === 'WIN' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#18223e]/45 p-5 backdrop-blur-[3px]">
           <VictoryConfetti />
-          <div className="relative z-20 w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
-            <p className="text-xs font-bold tracking-wider text-amber-600">GOLDEN GATE CROSSED</p>
-            <h2 className="font-display mt-1 text-4xl font-bold text-[#0ca678]">You Qualified!</h2>
-            <p className="mt-2 text-sm text-slate-600">
-              Your egg crossed the checkered finish gate in time!
-            </p>
-            <div className="mt-4 flex items-center justify-center gap-3 text-sm font-semibold text-[#2b2d42] tabular-nums">
-              <span>Time: {hud.elapsedRunTime.toFixed(1)}s</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Lives: {hud.lives}/{hud.maxLives}
-              </span>
+          {!hud.isEndless && hud.level >= TOTAL_LEVELS ? (
+            <div className="relative z-20 w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
+              <div className="mx-auto mb-2 flex h-14 w-14 items-center justify-center rounded-2xl border-[3px] border-[#2b2d42] bg-[#ffd43b] text-[#2b2d42] shadow-[0_4px_0_rgba(43,45,66,0.22)]">
+                <Trophy className="h-7 w-7" strokeWidth={2.5} />
+              </div>
+              <p className="text-xs font-bold tracking-wider text-amber-600">
+                ALL 20 LEVELS COMPLETE
+              </p>
+              <h2 className="font-display mt-1 text-3xl font-bold leading-tight text-[#0ca678]">
+                Congratulations! You beat the game
+              </h2>
+              <p className="mt-2.5 text-sm text-slate-600">
+                You conquered every single obstacle course from Level 1 to Level 20! Ready to test
+                your limits forever?
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-3 text-sm font-semibold text-[#2b2d42] tabular-nums">
+                <span>Time: {hud.elapsedRunTime.toFixed(1)}s</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Lives: {hud.lives}/{hud.maxLives}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStartEndless}
+                className="font-display mt-6 flex w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#da77f2] px-6 py-3.5 text-xl font-bold text-white shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#e599f7] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
+              >
+                <InfinityIcon className="h-6 w-6" strokeWidth={2.75} />
+                <span>Play Endless Mode</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleStartOrRestart}
-              className="font-display mt-6 w-full cursor-pointer whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#38d9a9] px-6 py-3.5 text-xl font-bold text-[#2b2d42] shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#4ce2b6] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
-            >
-              Play Again
-            </button>
-          </div>
+          ) : (
+            <div className="relative z-20 w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
+              <p className="text-xs font-bold tracking-wider text-amber-600">
+                {hud.isEndless
+                  ? `ENDLESS STAGE #${hud.endlessStage} CLEARED`
+                  : `LEVEL ${hud.level} OF ${TOTAL_LEVELS} CLEARED`}
+              </p>
+              <h2 className="font-display mt-1 text-4xl font-bold text-[#0ca678]">
+                You Qualified!
+              </h2>
+              <p className="mt-2 text-sm text-slate-600">
+                {hud.isEndless
+                  ? 'Keep the streak alive on the next randomized gauntlet!'
+                  : `Level ${hud.level + 1} is now unlocked and ready!`}
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-3 text-sm font-semibold text-[#2b2d42] tabular-nums">
+                <span>Time: {hud.elapsedRunTime.toFixed(1)}s</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Lives: {hud.lives}/{hud.maxLives}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleNextLevel}
+                className="font-display mt-6 w-full cursor-pointer whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#38d9a9] px-6 py-3.5 text-xl font-bold text-[#2b2d42] shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#4ce2b6] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
+              >
+                Next Level
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Lose Screen: "Eliminated!" */}
+      {/* Lose Screen: "Eliminated!" with "Retry" button */}
       {hud.status === 'LOSE' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#18223e]/45 p-5 backdrop-blur-[3px]">
           <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
-            <p className="text-xs font-bold tracking-wider text-rose-600">ROUND OVER</p>
+            <p className="text-xs font-bold tracking-wider text-rose-600">
+              {hud.isEndless ? `ENDLESS #${hud.endlessStage}` : `LEVEL ${hud.level}`} · ROUND OVER
+            </p>
             <h2 className="font-display mt-1 text-4xl font-bold text-[#e03131]">Eliminated!</h2>
             <p className="mt-2 text-sm text-slate-600">{hud.loseReason}</p>
             <div className="mt-4 text-sm font-semibold text-[#2b2d42] tabular-nums">

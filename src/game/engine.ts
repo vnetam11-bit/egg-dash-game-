@@ -2,11 +2,11 @@ import {
   createObstacleLevel,
   LevelData,
   MAX_LIVES,
-  MAX_TIME,
   Platform,
   SpinningHammer,
   WORLD_HEIGHT,
 } from './level';
+import { DifficultyTier, TOTAL_LEVELS } from './progression';
 import { EGG_COLORS, EggColorId } from './eggColors';
 import { SoundManager } from './sound';
 
@@ -17,9 +17,14 @@ export interface HudSnapshot {
   lives: number;
   maxLives: number;
   timeLeft: number;
+  timeLimit: number;
   elapsedRunTime: number;
   progress: number;
   loseReason: string;
+  level: number;
+  isEndless: boolean;
+  endlessStage: number;
+  tier: DifficultyTier;
 }
 
 interface Rect {
@@ -78,10 +83,13 @@ export class EggyGameEngine {
   private lastTimestamp = 0;
 
   private status: GameStatus = 'MENU';
-  private level: LevelData = createObstacleLevel();
+  private currentLevel = 1;
+  private isEndless = false;
+  private endlessStage = 1;
+  private level: LevelData = createObstacleLevel(1, false, 1);
   private lives = MAX_LIVES;
-  private timeLeft = MAX_TIME;
-  private lastWholeSecond = Math.ceil(MAX_TIME);
+  private timeLeft = this.level.timeLimit;
+  private lastWholeSecond = Math.ceil(this.level.timeLimit);
   private loseReason = '';
 
   private cameraX = 0;
@@ -131,7 +139,8 @@ export class EggyGameEngine {
     canvas: HTMLCanvasElement,
     sound: SoundManager,
     onHudChange: (snapshot: HudSnapshot) => void,
-    initialEggColor: EggColorId = 'white'
+    initialEggColor: EggColorId = 'white',
+    initialLevel = 1
   ) {
     this.canvas = canvas;
     const context = canvas.getContext('2d');
@@ -142,6 +151,7 @@ export class EggyGameEngine {
     this.sound = sound;
     this.onHudChange = onHudChange;
     this.eggColor = initialEggColor;
+    this.currentLevel = Math.max(1, Math.min(TOTAL_LEVELS, initialLevel));
 
     this.clouds = Array.from({ length: 22 }, (_, i) => ({
       x: i * 340 + (i % 3) * 65,
@@ -192,6 +202,40 @@ export class EggyGameEngine {
     this.resetWorld('PLAYING');
   }
 
+  public previewLevel(levelNumber: number): void {
+    this.currentLevel = Math.max(1, Math.min(TOTAL_LEVELS, levelNumber));
+    this.isEndless = false;
+    this.endlessStage = 1;
+    this.resetWorld('MENU');
+  }
+
+  public startLevel(levelNumber: number): void {
+    this.sound.unlock();
+    this.currentLevel = Math.max(1, Math.min(TOTAL_LEVELS, levelNumber));
+    this.isEndless = false;
+    this.endlessStage = 1;
+    this.resetWorld('PLAYING');
+  }
+
+  public startEndless(stage = 1): void {
+    this.sound.unlock();
+    this.isEndless = true;
+    this.endlessStage = Math.max(1, stage);
+    this.resetWorld('PLAYING');
+  }
+
+  public nextLevel(): void {
+    if (this.isEndless) {
+      this.startEndless(this.endlessStage + 1);
+      return;
+    }
+    if (this.currentLevel < TOTAL_LEVELS) {
+      this.startLevel(this.currentLevel + 1);
+    } else {
+      this.startEndless(1);
+    }
+  }
+
   public setLeft(active: boolean): void {
     this.input.left = active;
   }
@@ -219,11 +263,11 @@ export class EggyGameEngine {
   }
 
   private resetWorld(nextStatus: GameStatus): void {
-    this.level = createObstacleLevel();
+    this.level = createObstacleLevel(this.currentLevel, this.isEndless, this.endlessStage);
     this.status = nextStatus;
     this.lives = MAX_LIVES;
-    this.timeLeft = MAX_TIME;
-    this.lastWholeSecond = Math.ceil(MAX_TIME);
+    this.timeLeft = this.level.timeLimit;
+    this.lastWholeSecond = Math.ceil(this.level.timeLimit);
     this.loseReason = '';
     this.cameraX = 0;
     this.shakeTimer = 0;
@@ -272,9 +316,14 @@ export class EggyGameEngine {
       lives: this.lives,
       maxLives: MAX_LIVES,
       timeLeft: Math.max(0, this.timeLeft),
-      elapsedRunTime: Math.max(0, MAX_TIME - this.timeLeft),
+      timeLimit: this.level.timeLimit,
+      elapsedRunTime: Math.max(0, this.level.timeLimit - this.timeLeft),
       progress,
       loseReason: this.loseReason,
+      level: this.level.level,
+      isEndless: this.level.isEndless,
+      endlessStage: this.level.endlessStage,
+      tier: this.level.tier,
     });
   }
 
