@@ -45,6 +45,6 @@
 }
 
 .bottom-controls {
-  bottom: 60px !important;
+  bottom: 90px !important;
   padding-bottom: env(safe-area-inset-bottom);
 }
