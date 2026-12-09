@@ -7,10 +7,12 @@ import {
   WORLD_HEIGHT,
 } from './level';
 import { DifficultyTier, TOTAL_LEVELS } from './progression';
+import { ADMOB_CONFIG } from './admob';
 import { EGG_COLORS, EggColorId } from './eggColors';
 import { SoundManager } from './sound';
 
 export type GameStatus = 'MENU' | 'PLAYING' | 'WIN' | 'LOSE';
+export type LoseCause = 'time' | 'lives' | null;
 
 export interface HudSnapshot {
   status: GameStatus;
@@ -21,6 +23,7 @@ export interface HudSnapshot {
   elapsedRunTime: number;
   progress: number;
   loseReason: string;
+  loseCause: LoseCause;
   level: number;
   isEndless: boolean;
   endlessStage: number;
@@ -88,9 +91,11 @@ export class EggyGameEngine {
   private endlessStage = 1;
   private level: LevelData = createObstacleLevel(1, false, 1);
   private lives = MAX_LIVES;
+  private maxLives = MAX_LIVES;
   private timeLeft = this.level.timeLimit;
   private lastWholeSecond = Math.ceil(this.level.timeLimit);
   private loseReason = '';
+  private loseCause: LoseCause = null;
 
   private cameraX = 0;
   private shakeTimer = 0;
@@ -236,6 +241,52 @@ export class EggyGameEngine {
     }
   }
 
+  public revive(): 'time' | 'heart' | null {
+    if (this.status !== 'LOSE') return null;
+    this.sound.unlock();
+
+    this.input.left = false;
+    this.input.right = false;
+    this.input.jumpHeld = false;
+    this.input.jumpBuffer = 0;
+
+    let reward: 'time' | 'heart' = 'heart';
+
+    if (this.loseCause === 'time' || this.timeLeft <= 0) {
+      this.timeLeft = Math.max(0, this.timeLeft) + ADMOB_CONFIG.reviveExtraSeconds;
+      this.lastWholeSecond = Math.ceil(this.timeLeft);
+      if (this.lives <= 0) {
+        this.maxLives = Math.max(this.maxLives, ADMOB_CONFIG.reviveBonusMaxLives);
+        this.lives = 1;
+      }
+      this.player.invulnTimer = 1.4;
+      this.player.flashTimer = 0.45;
+      reward = 'time';
+    } else {
+      // Lost all hearts -> grant a 4th bonus heart and respawn cleanly at the last safe platform
+      this.maxLives = Math.max(this.maxLives, ADMOB_CONFIG.reviveBonusMaxLives);
+      this.lives = 1;
+      this.player.x = this.player.safeX;
+      this.player.y = this.player.safeY - 42;
+      this.player.vx = 0;
+      this.player.vy = 0;
+      this.player.grounded = false;
+      this.player.standingPlatform = null;
+      this.player.invulnTimer = 1.6;
+      this.player.flashTimer = 0.55;
+      this.player.knockbackTimer = 0;
+      reward = 'heart';
+    }
+
+    this.loseReason = '';
+    this.loseCause = null;
+    this.status = 'PLAYING';
+    this.spawnDust(this.player.x + this.player.w / 2, this.player.y + this.player.h, 12, '#ffd43b');
+    this.sound.playJump();
+    this.emitHud(true);
+    return reward;
+  }
+
   public setLeft(active: boolean): void {
     this.input.left = active;
   }
@@ -266,9 +317,11 @@ export class EggyGameEngine {
     this.level = createObstacleLevel(this.currentLevel, this.isEndless, this.endlessStage);
     this.status = nextStatus;
     this.lives = MAX_LIVES;
+    this.maxLives = MAX_LIVES;
     this.timeLeft = this.level.timeLimit;
     this.lastWholeSecond = Math.ceil(this.level.timeLimit);
     this.loseReason = '';
+    this.loseCause = null;
     this.cameraX = 0;
     this.shakeTimer = 0;
     this.finishTapeBroken = false;
@@ -314,12 +367,13 @@ export class EggyGameEngine {
     this.onHudChange({
       status: this.status,
       lives: this.lives,
-      maxLives: MAX_LIVES,
+      maxLives: this.maxLives,
       timeLeft: Math.max(0, this.timeLeft),
       timeLimit: this.level.timeLimit,
       elapsedRunTime: Math.max(0, this.level.timeLimit - this.timeLeft),
       progress,
       loseReason: this.loseReason,
+      loseCause: this.loseCause,
       level: this.level.level,
       isEndless: this.level.isEndless,
       endlessStage: this.level.endlessStage,
@@ -411,7 +465,7 @@ export class EggyGameEngine {
     this.spawnHitBurst(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2);
 
     if (this.lives <= 0) {
-      this.lose('Knocked out by a spinning hammer!');
+      this.lose('Knocked out by a spinning hammer!', 'lives');
     } else {
       this.emitHud(true);
     }
@@ -423,7 +477,7 @@ export class EggyGameEngine {
     this.shakeTimer = 0.22;
 
     if (this.lives <= 0) {
-      this.lose('You fell through a gap in the course!');
+      this.lose('You fell through a gap in the course!', 'lives');
       return;
     }
 
@@ -468,9 +522,10 @@ export class EggyGameEngine {
     this.emitHud(true);
   }
 
-  private lose(reason: string): void {
+  private lose(reason: string, cause: LoseCause = 'lives'): void {
     this.status = 'LOSE';
     this.loseReason = reason;
+    this.loseCause = cause;
     this.sound.playLose();
     this.emitHud(true);
   }
@@ -581,7 +636,10 @@ export class EggyGameEngine {
 
     if (this.timeLeft <= 0) {
       this.timeLeft = 0;
-      this.lose("Time's up! You didn't reach the finish line in 60 seconds.");
+      this.lose(
+        `Time's up! You didn't reach the finish line in ${Math.round(this.level.timeLimit)} seconds.`,
+        'time'
+      );
       return;
     }
 
