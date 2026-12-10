@@ -30,7 +30,15 @@ import {
   saveHighestUnlockedLevel,
   TOTAL_LEVELS,
 } from './game/progression';
-import { ADMOB_CONFIG, loadAdsRemoved, saveAdsRemoved } from './game/admob';
+import {
+  AD_NOT_READY_MESSAGE,
+  ADMOB_CONFIG,
+  disableMedianBannerIfAvailable,
+  isMedianWebView,
+  loadAdsRemoved,
+  saveAdsRemoved,
+  showMedianRewardedAd,
+} from './game/admob';
 import { SoundManager } from './game/sound';
 import { VictoryConfetti } from './components/VictoryConfetti';
 import { CustomizeModal } from './components/CustomizeModal';
@@ -72,6 +80,8 @@ export default function App() {
   const [adsRemoved, setAdsRemoved] = useState<boolean>(() => loadAdsRemoved());
   const [removeAdsModalOpen, setRemoveAdsModalOpen] = useState(false);
   const [watchingAd, setWatchingAd] = useState(false);
+  const [adLoadingNative, setAdLoadingNative] = useState(false);
+  const [adError, setAdError] = useState<string | null>(null);
   const [adProgress, setAdProgress] = useState(0);
   const [adSecondsLeft, setAdSecondsLeft] = useState(3);
   const [reviveToast, setReviveToast] = useState<string | null>(null);
@@ -89,7 +99,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const anyModalOpen = customizeOpen || watchingAd || removeAdsModalOpen;
+    const anyModalOpen = customizeOpen || watchingAd || adLoadingNative || removeAdsModalOpen;
     modalOpenRef.current = anyModalOpen;
     engineRef.current?.setPaused(anyModalOpen);
     if (anyModalOpen) {
@@ -97,7 +107,7 @@ export default function App() {
       setRightPressed(false);
       setJumpPressed(false);
     }
-  }, [customizeOpen, watchingAd, removeAdsModalOpen]);
+  }, [customizeOpen, watchingAd, adLoadingNative, removeAdsModalOpen]);
 
   useEffect(() => {
     return () => {
@@ -228,21 +238,25 @@ export default function App() {
 
   const handleStartOrRestart = () => {
     setCustomizeOpen(false);
+    setAdError(null);
     engineRef.current?.startRun();
   };
 
   const handleStartSelectedLevel = () => {
     setCustomizeOpen(false);
+    setAdError(null);
     engineRef.current?.startLevel(selectedLevel);
   };
 
   const handleNextLevel = () => {
     setCustomizeOpen(false);
+    setAdError(null);
     engineRef.current?.nextLevel();
   };
 
   const handleStartEndless = () => {
     setCustomizeOpen(false);
+    setAdError(null);
     engineRef.current?.startEndless(1);
   };
 
@@ -253,8 +267,51 @@ export default function App() {
     engineRef.current?.previewLevel(next);
   };
 
-  const handleWatchAdToRevive = () => {
-    if (watchingAd) return;
+  const applyReviveReward = () => {
+    const reward = engineRef.current?.revive();
+    if (reward) {
+      const msg =
+        reward === 'time'
+          ? `+${ADMOB_CONFIG.reviveExtraSeconds}s Extra Time!`
+          : '+1 Bonus 4th Heart!';
+      setReviveToast(msg);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        setReviveToast(null);
+        toastTimerRef.current = null;
+      }, 2200);
+    }
+  };
+
+  const handleCloseFallbackAdEarly = () => {
+    if (adTimerRef.current !== null) {
+      window.clearInterval(adTimerRef.current);
+      adTimerRef.current = null;
+    }
+    setWatchingAd(false);
+    setAdProgress(0);
+    setAdError(AD_NOT_READY_MESSAGE);
+  };
+
+  const handleWatchAdToRevive = async () => {
+    if (watchingAd || adLoadingNative) return;
+    setAdError(null);
+
+    // 1. Real Median.co Native WebView Google AdMob Bridge path
+    if (isMedianWebView()) {
+      setAdLoadingNative(true);
+      const outcome = await showMedianRewardedAd();
+      setAdLoadingNative(false);
+
+      if (outcome.status === 'rewarded') {
+        applyReviveReward();
+      } else {
+        setAdError(outcome.reason || AD_NOT_READY_MESSAGE);
+      }
+      return;
+    }
+
+    // 2. Web Browser testing fallback (3-second simulated ad when AdMob SDK isn't present)
     setWatchingAd(true);
     setAdProgress(0);
     setAdSecondsLeft(Math.ceil(ADMOB_CONFIG.mockAdDurationMs / 1000));
@@ -280,19 +337,7 @@ export default function App() {
         }
         setWatchingAd(false);
         setAdProgress(100);
-        const reward = engineRef.current?.revive();
-        if (reward) {
-          const msg =
-            reward === 'time'
-              ? `+${ADMOB_CONFIG.reviveExtraSeconds}s Extra Time!`
-              : '+1 Bonus 4th Heart!';
-          setReviveToast(msg);
-          if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-          toastTimerRef.current = window.setTimeout(() => {
-            setReviveToast(null);
-            toastTimerRef.current = null;
-          }, 2200);
-        }
+        applyReviveReward();
       }
     }, 50);
   };
@@ -300,6 +345,7 @@ export default function App() {
   const handleRemoveAdsClick = () => {
     saveAdsRemoved(true);
     setAdsRemoved(true);
+    disableMedianBannerIfAvailable();
     setRemoveAdsModalOpen(true);
   };
 
@@ -367,7 +413,11 @@ export default function App() {
 
   const isUrgent = hud.status === 'PLAYING' && hud.timeLeft <= 10;
   const isActivelyPlaying =
-    hud.status === 'PLAYING' && !customizeOpen && !watchingAd && !removeAdsModalOpen;
+    hud.status === 'PLAYING' &&
+    !customizeOpen &&
+    !watchingAd &&
+    !adLoadingNative &&
+    !removeAdsModalOpen;
 
   return (
     <div
@@ -725,7 +775,7 @@ export default function App() {
       )}
 
       {/* Game Over Popup (timer hits 0 or hearts hit 0): "Retry" and "Watch Ad to Revive" */}
-      {hud.status === 'LOSE' && !watchingAd && (
+      {hud.status === 'LOSE' && !watchingAd && !adLoadingNative && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#18223e]/45 p-5 backdrop-blur-[3px]">
           <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
             <p className="text-xs font-bold tracking-wider text-rose-600">
@@ -736,6 +786,15 @@ export default function App() {
             <div className="mt-3 text-sm font-semibold text-[#2b2d42] tabular-nums">
               Course reached: {hud.progress}%
             </div>
+
+            {adError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border-2 border-[#e03131] bg-[#fff5f5] px-3 py-2 text-xs font-semibold text-[#c92a2a]"
+              >
+                {adError}
+              </div>
+            )}
 
             <button
               type="button"
@@ -764,7 +823,29 @@ export default function App() {
         </div>
       )}
 
-      {/* Mock Google AdMob Rewarded Ad Loading Screen (3 seconds) */}
+      {/* Native Median.co AdMob Loading Overlay */}
+      {adLoadingNative && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Loading Google AdMob Ad"
+          className="absolute inset-0 z-40 flex items-center justify-center bg-[#101628]/85 p-5 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-xs rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(16,22,40,0.45)]">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border-4 border-[#2b2d42] bg-[#fff9db] text-[#2b2d42]">
+              <Loader2 className="h-7 w-7 animate-spin" strokeWidth={2.75} />
+            </div>
+            <h3 className="font-display mt-4 text-xl font-bold text-[#2b2d42]">
+              Loading Rewarded Ad...
+            </h3>
+            <p className="mt-1.5 text-xs text-slate-500">
+              Watch the full ad to receive your revive reward.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Web Browser Fallback: 3-second Simulated Rewarded Ad (used only when AdMob SDK isn't present) */}
       {watchingAd && (
         <div
           role="dialog"
@@ -774,7 +855,7 @@ export default function App() {
         >
           <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(16,22,40,0.45)]">
             <div className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#2b2d42] bg-[#e7f5ff] px-2.5 py-1 text-[11px] font-bold tracking-wider text-[#1971c2]">
-              <span>GOOGLE ADMOB · REWARDED AD (DEMO)</span>
+              <span>BROWSER TEST FALLBACK · ADMOB REWARDED</span>
             </div>
 
             <div className="mx-auto mt-5 flex h-16 w-16 items-center justify-center rounded-full border-4 border-[#2b2d42] bg-[#fff9db] text-[#2b2d42]">
@@ -796,6 +877,14 @@ export default function App() {
                 style={{ width: `${adProgress}%` }}
               />
             </div>
+
+            <button
+              type="button"
+              onClick={handleCloseFallbackAdEarly}
+              className="mt-4 cursor-pointer text-xs font-semibold text-slate-500 underline hover:text-slate-700"
+            >
+              Close early (no reward)
+            </button>
           </div>
         </div>
       )}
