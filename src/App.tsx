@@ -9,9 +9,7 @@ import {
   ChevronRight,
   Heart,
   Infinity as InfinityIcon,
-  Loader2,
   Palette,
-  PlayCircle,
   RotateCcw,
   Trophy,
   Volume2,
@@ -31,13 +29,12 @@ import {
   TOTAL_LEVELS,
 } from './game/progression';
 import {
-  AD_NOT_READY_MESSAGE,
-  ADMOB_CONFIG,
-  disableMedianBannerIfAvailable,
-  isMedianWebView,
+  ENABLE_BANNER_AD,
+  hideBannerAd,
   loadAdsRemoved,
   saveAdsRemoved,
-  showMedianRewardedAd,
+  showBannerAd,
+  showInterstitialAd,
 } from './game/admob';
 import { SoundManager } from './game/sound';
 import { VictoryConfetti } from './components/VictoryConfetti';
@@ -54,7 +51,6 @@ function createInitialHud(level: number): HudSnapshot {
     elapsedRunTime: 0,
     progress: 0,
     loseReason: '',
-    loseCause: null,
     level: cfg.level,
     isEndless: false,
     endlessStage: 0,
@@ -79,12 +75,6 @@ export default function App() {
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [adsRemoved, setAdsRemoved] = useState<boolean>(() => loadAdsRemoved());
   const [removeAdsModalOpen, setRemoveAdsModalOpen] = useState(false);
-  const [watchingAd, setWatchingAd] = useState(false);
-  const [adLoadingNative, setAdLoadingNative] = useState(false);
-  const [adError, setAdError] = useState<string | null>(null);
-  const [adProgress, setAdProgress] = useState(0);
-  const [adSecondsLeft, setAdSecondsLeft] = useState(3);
-  const [reviveToast, setReviveToast] = useState<string | null>(null);
   const [leftPressed, setLeftPressed] = useState(false);
   const [rightPressed, setRightPressed] = useState(false);
   const [jumpPressed, setJumpPressed] = useState(false);
@@ -95,11 +85,9 @@ export default function App() {
   const jumpPointersRef = useRef<Set<number>>(new Set());
   const modalOpenRef = useRef(false);
   const prevStatusRef = useRef<HudSnapshot['status']>('MENU');
-  const adTimerRef = useRef<number | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const anyModalOpen = customizeOpen || watchingAd || adLoadingNative || removeAdsModalOpen;
+    const anyModalOpen = customizeOpen || removeAdsModalOpen;
     modalOpenRef.current = anyModalOpen;
     engineRef.current?.setPaused(anyModalOpen);
     if (anyModalOpen) {
@@ -107,14 +95,16 @@ export default function App() {
       setRightPressed(false);
       setJumpPressed(false);
     }
-  }, [customizeOpen, watchingAd, adLoadingNative, removeAdsModalOpen]);
+  }, [customizeOpen, removeAdsModalOpen]);
 
+  // Show Median.co bottom banner ad on load (toggle via ENABLE_BANNER_AD in src/game/admob.ts)
   useEffect(() => {
-    return () => {
-      if (adTimerRef.current !== null) window.clearInterval(adTimerRef.current);
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    };
-  }, []);
+    if (ENABLE_BANNER_AD && !adsRemoved) {
+      showBannerAd();
+    } else {
+      hideBannerAd();
+    }
+  }, [adsRemoved]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -216,7 +206,7 @@ export default function App() {
     };
   }, []);
 
-  // Persist level unlocks & game completion when the player wins a level
+  // Persist level unlocks on WIN and trigger Median.co Interstitial Ad on Game Over (LOSE)
   useEffect(() => {
     if (hud.status === 'WIN' && prevStatusRef.current !== 'WIN') {
       if (hud.isEndless) {
@@ -232,31 +222,29 @@ export default function App() {
         setHighestUnlockedLevel(nextHighest);
         setSelectedLevel(hud.level + 1);
       }
+    } else if (hud.status === 'LOSE' && prevStatusRef.current !== 'LOSE') {
+      showInterstitialAd();
     }
     prevStatusRef.current = hud.status;
   }, [hud.status, hud.level, hud.isEndless, hud.endlessStage]);
 
   const handleStartOrRestart = () => {
     setCustomizeOpen(false);
-    setAdError(null);
     engineRef.current?.startRun();
   };
 
   const handleStartSelectedLevel = () => {
     setCustomizeOpen(false);
-    setAdError(null);
     engineRef.current?.startLevel(selectedLevel);
   };
 
   const handleNextLevel = () => {
     setCustomizeOpen(false);
-    setAdError(null);
     engineRef.current?.nextLevel();
   };
 
   const handleStartEndless = () => {
     setCustomizeOpen(false);
-    setAdError(null);
     engineRef.current?.startEndless(1);
   };
 
@@ -267,85 +255,10 @@ export default function App() {
     engineRef.current?.previewLevel(next);
   };
 
-  const applyReviveReward = () => {
-    const reward = engineRef.current?.revive();
-    if (reward) {
-      const msg =
-        reward === 'time'
-          ? `+${ADMOB_CONFIG.reviveExtraSeconds}s Extra Time!`
-          : '+1 Bonus 4th Heart!';
-      setReviveToast(msg);
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = window.setTimeout(() => {
-        setReviveToast(null);
-        toastTimerRef.current = null;
-      }, 2200);
-    }
-  };
-
-  const handleCloseFallbackAdEarly = () => {
-    if (adTimerRef.current !== null) {
-      window.clearInterval(adTimerRef.current);
-      adTimerRef.current = null;
-    }
-    setWatchingAd(false);
-    setAdProgress(0);
-    setAdError(AD_NOT_READY_MESSAGE);
-  };
-
-  const handleWatchAdToRevive = async () => {
-    if (watchingAd || adLoadingNative) return;
-    setAdError(null);
-
-    // 1. Real Median.co Native WebView Google AdMob Bridge path
-    if (isMedianWebView()) {
-      setAdLoadingNative(true);
-      const outcome = await showMedianRewardedAd();
-      setAdLoadingNative(false);
-
-      if (outcome.status === 'rewarded') {
-        applyReviveReward();
-      } else {
-        setAdError(outcome.reason || AD_NOT_READY_MESSAGE);
-      }
-      return;
-    }
-
-    // 2. Web Browser testing fallback (3-second simulated ad when AdMob SDK isn't present)
-    setWatchingAd(true);
-    setAdProgress(0);
-    setAdSecondsLeft(Math.ceil(ADMOB_CONFIG.mockAdDurationMs / 1000));
-
-    const startedAt = performance.now();
-    const duration = ADMOB_CONFIG.mockAdDurationMs;
-
-    if (adTimerRef.current !== null) {
-      window.clearInterval(adTimerRef.current);
-    }
-
-    adTimerRef.current = window.setInterval(() => {
-      const elapsed = performance.now() - startedAt;
-      const pct = Math.min(100, (elapsed / duration) * 100);
-      const remaining = Math.max(0, Math.ceil((duration - elapsed) / 1000));
-      setAdProgress(pct);
-      setAdSecondsLeft(remaining);
-
-      if (elapsed >= duration) {
-        if (adTimerRef.current !== null) {
-          window.clearInterval(adTimerRef.current);
-          adTimerRef.current = null;
-        }
-        setWatchingAd(false);
-        setAdProgress(100);
-        applyReviveReward();
-      }
-    }, 50);
-  };
-
   const handleRemoveAdsClick = () => {
     saveAdsRemoved(true);
     setAdsRemoved(true);
-    disableMedianBannerIfAvailable();
+    hideBannerAd();
     setRemoveAdsModalOpen(true);
   };
 
@@ -412,12 +325,7 @@ export default function App() {
   };
 
   const isUrgent = hud.status === 'PLAYING' && hud.timeLeft <= 10;
-  const isActivelyPlaying =
-    hud.status === 'PLAYING' &&
-    !customizeOpen &&
-    !watchingAd &&
-    !adLoadingNative &&
-    !removeAdsModalOpen;
+  const isActivelyPlaying = hud.status === 'PLAYING' && !customizeOpen && !removeAdsModalOpen;
 
   return (
     <div
@@ -431,35 +339,22 @@ export default function App() {
         className={`block h-full w-full touch-none ${isActivelyPlaying ? 'cursor-none' : ''}`}
       />
 
-      {/* Revive Reward Toast */}
-      {reviveToast && (
-        <div className="pointer-events-none absolute left-1/2 top-24 z-25 -translate-x-1/2 rounded-2xl border-[3px] border-[#2b2d42] bg-[#ffd43b] px-4 py-1.5 font-display text-sm font-bold text-[#2b2d42] shadow-[0_4px_0_rgba(43,45,66,0.28)] sm:top-28 sm:text-base">
-          {reviveToast}
-        </div>
-      )}
-
       {/* HUD Bar */}
       <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-4 pt-3 sm:px-6 sm:pt-4">
-        {/* Top Left: Lives (Hearts - supports 4th bonus heart from AdMob revive) */}
+        {/* Top Left: Lives (Hearts) */}
         <div
           aria-label={`Lives: ${hud.lives} of ${hud.maxLives}`}
-          className="flex items-center gap-1 rounded-2xl border-[3px] border-[#2b2d42] bg-white/92 px-2.5 py-2 shadow-[0_4px_0_rgba(43,45,66,0.22)] sm:gap-1.5 sm:px-3"
+          className="flex items-center gap-1.5 rounded-2xl border-[3px] border-[#2b2d42] bg-white/92 px-3 py-2 shadow-[0_4px_0_rgba(43,45,66,0.22)]"
         >
           {Array.from({ length: hud.maxLives }).map((_, i) => {
             const active = i < hud.lives;
-            const isBonusFourthHeart = hud.maxLives > MAX_LIVES && i === hud.maxLives - 1;
-            const bonusActive = isBonusFourthHeart && hud.lives > 0;
             return (
               <Heart
                 key={i}
-                className={`h-5 w-5 transition-transform duration-150 sm:h-6 sm:w-6 ${
-                  isBonusFourthHeart
-                    ? bonusActive
-                      ? 'scale-105 fill-[#ffd43b] text-[#2b2d42]'
-                      : 'scale-85 fill-slate-200 text-slate-400 opacity-50'
-                    : active && !(hud.maxLives > MAX_LIVES && hud.lives === 1)
-                      ? 'scale-100 fill-[#ff4d6d] text-[#2b2d42]'
-                      : 'scale-85 fill-slate-200 text-slate-400 opacity-50'
+                className={`h-6 w-6 transition-transform duration-150 ${
+                  active
+                    ? 'scale-100 fill-[#ff4d6d] text-[#2b2d42]'
+                    : 'scale-85 fill-slate-200 text-slate-400 opacity-50'
                 }`}
                 strokeWidth={2.5}
               />
@@ -774,8 +669,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Game Over Popup (timer hits 0 or hearts hit 0): "Retry" and "Watch Ad to Revive" */}
-      {hud.status === 'LOSE' && !watchingAd && !adLoadingNative && (
+      {/* Game Over Popup: triggers Median.co Interstitial Ad, shows only "Retry" */}
+      {hud.status === 'LOSE' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#18223e]/45 p-5 backdrop-blur-[3px]">
           <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(43,45,66,0.28)]">
             <p className="text-xs font-bold tracking-wider text-rose-600">
@@ -783,107 +678,15 @@ export default function App() {
             </p>
             <h2 className="font-display mt-1 text-4xl font-bold text-[#e03131]">Game Over</h2>
             <p className="mt-2 text-sm text-slate-600">{hud.loseReason}</p>
-            <div className="mt-3 text-sm font-semibold text-[#2b2d42] tabular-nums">
+            <div className="mt-4 text-sm font-semibold text-[#2b2d42] tabular-nums">
               Course reached: {hud.progress}%
             </div>
-
-            {adError && (
-              <div
-                role="alert"
-                className="mt-3 rounded-xl border-2 border-[#e03131] bg-[#fff5f5] px-3 py-2 text-xs font-semibold text-[#c92a2a]"
-              >
-                {adError}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleWatchAdToRevive}
-              className="font-display mt-5 flex w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-4 border-[#2b2d42] bg-[#ffd43b] px-5 py-3 text-[#2b2d42] shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#ffdf5e] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
-            >
-              <span className="flex items-center gap-2 text-lg font-bold">
-                <PlayCircle className="h-5 w-5 shrink-0" strokeWidth={2.75} />
-                <span>Watch Ad to Revive</span>
-              </span>
-              <span className="text-xs font-semibold text-[#2b2d42]/80">
-                {hud.loseCause === 'time'
-                  ? `Get +${ADMOB_CONFIG.reviveExtraSeconds}s extra time & keep going`
-                  : 'Get a 4th bonus heart & continue this level'}
-              </span>
-            </button>
-
             <button
               type="button"
               onClick={handleStartOrRestart}
-              className="font-display mt-3 w-full cursor-pointer whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#ff6b6b] px-6 py-3 text-lg font-bold text-white shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#ff7e7e] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
+              className="font-display mt-6 w-full cursor-pointer whitespace-nowrap rounded-2xl border-4 border-[#2b2d42] bg-[#ff6b6b] px-6 py-3.5 text-xl font-bold text-white shadow-[0_5px_0_#2b2d42] transition-transform hover:bg-[#ff7e7e] active:translate-y-1 active:shadow-[0_1px_0_#2b2d42]"
             >
               Retry
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Native Median.co AdMob Loading Overlay */}
-      {adLoadingNative && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Loading Google AdMob Ad"
-          className="absolute inset-0 z-40 flex items-center justify-center bg-[#101628]/85 p-5 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-xs rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(16,22,40,0.45)]">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border-4 border-[#2b2d42] bg-[#fff9db] text-[#2b2d42]">
-              <Loader2 className="h-7 w-7 animate-spin" strokeWidth={2.75} />
-            </div>
-            <h3 className="font-display mt-4 text-xl font-bold text-[#2b2d42]">
-              Loading Rewarded Ad...
-            </h3>
-            <p className="mt-1.5 text-xs text-slate-500">
-              Watch the full ad to receive your revive reward.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Web Browser Fallback: 3-second Simulated Rewarded Ad (used only when AdMob SDK isn't present) */}
-      {watchingAd && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Simulated Rewarded Ad"
-          className="absolute inset-0 z-40 flex items-center justify-center bg-[#101628]/85 p-5 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-sm rounded-[28px] border-4 border-[#2b2d42] bg-white px-6 py-7 text-center shadow-[0_10px_0_rgba(16,22,40,0.45)]">
-            <div className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#2b2d42] bg-[#e7f5ff] px-2.5 py-1 text-[11px] font-bold tracking-wider text-[#1971c2]">
-              <span>BROWSER TEST FALLBACK · ADMOB REWARDED</span>
-            </div>
-
-            <div className="mx-auto mt-5 flex h-16 w-16 items-center justify-center rounded-full border-4 border-[#2b2d42] bg-[#fff9db] text-[#2b2d42]">
-              <Loader2 className="h-8 w-8 animate-spin" strokeWidth={2.75} />
-            </div>
-
-            <h3 className="font-display mt-4 text-2xl font-bold text-[#2b2d42]">
-              Reward in {adSecondsLeft}s...
-            </h3>
-            <p className="mt-1.5 text-sm text-slate-600">
-              {hud.loseCause === 'time'
-                ? `Simulating ad playback to grant +${ADMOB_CONFIG.reviveExtraSeconds} extra seconds.`
-                : 'Simulating ad playback to grant a 4th bonus heart.'}
-            </p>
-
-            <div className="mt-5 h-3 w-full overflow-hidden rounded-full border-2 border-[#2b2d42] bg-slate-100">
-              <div
-                className="h-full bg-gradient-to-r from-[#ffd43b] to-[#38d9a9] transition-[width] duration-75"
-                style={{ width: `${adProgress}%` }}
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={handleCloseFallbackAdEarly}
-              className="mt-4 cursor-pointer text-xs font-semibold text-slate-500 underline hover:text-slate-700"
-            >
-              Close early (no reward)
             </button>
           </div>
         </div>

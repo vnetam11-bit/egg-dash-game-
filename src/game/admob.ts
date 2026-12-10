@@ -1,41 +1,30 @@
-// Google AdMob Rewarded Ad integration for Median.co (GoNative) WebView + Web Browser fallback
+// Google AdMob Interstitial & Banner Ad integration for Median.co JavaScript Bridge
+// Includes safe no-op fallbacks so the game runs smoothly in regular web browsers.
+
+// ============================================================================
+// EASY BANNER AD TOGGLE:
+// Change `ENABLE_BANNER_AD` to `false` at any time to turn off the banner ad.
+// ============================================================================
+export const ENABLE_BANNER_AD = true;
 
 export const ADMOB_CONFIG = {
   appId:
     import.meta.env.VITE_ADMOB_APP_ID || 'ca-app-pub-3762760954019813~9333330341',
-  rewardedAdUnitId:
-    import.meta.env.VITE_ADMOB_REWARDED_AD_UNIT_ID || 'ca-app-pub-3762760954019813/4461498802',
-  mockAdDurationMs: 3000,
-  nativeTimeoutMs: 15000,
-  reviveExtraSeconds: 10,
-  reviveBonusMaxLives: 4,
+  interstitialAdUnitId:
+    import.meta.env.VITE_ADMOB_INTERSTITIAL_AD_UNIT_ID || '',
+  bannerAdUnitId:
+    import.meta.env.VITE_ADMOB_BANNER_AD_UNIT_ID || '',
 } as const;
 
-export const AD_NOT_READY_MESSAGE = 'Ad not ready, please try again later';
-
-export type RewardedAdOutcome =
-  | { status: 'rewarded'; source: 'median' | 'browser-fallback' }
-  | { status: 'dismissed' | 'failed'; reason: string };
-
-interface MedianAdMobRewardedOptions {
-  adUnitId: string;
-  appId: string;
-  callback?: string | ((result: unknown) => void);
-}
-
 interface MedianAdMobBridge {
-  rewarded?: {
-    show?: (options: MedianAdMobRewardedOptions) => Promise<unknown> | void;
-    showIfReady?: (options: MedianAdMobRewardedOptions) => Promise<unknown> | void;
-  };
-  showRewardedAd?: (options: MedianAdMobRewardedOptions) => Promise<unknown> | void;
-  showRewardedIfReady?: (options: MedianAdMobRewardedOptions) => Promise<unknown> | void;
+  showInterstitial?: () => void;
+  showInterstitialIfReady?: () => void;
+  showInterstitialOnNextPageLoadIfReady?: () => void;
+  showBanner?: () => void;
+  hideBanner?: () => void;
   banner?: {
     enable?: () => void;
     disable?: () => void;
-  };
-  request?: {
-    tracking?: (options?: { callback?: (result: unknown) => void }) => Promise<unknown> | void;
   };
 }
 
@@ -47,7 +36,6 @@ declare global {
   interface Window {
     median?: MedianNamespace;
     gonative?: MedianNamespace;
-    __eggyAdMobRewardCallback?: (result: unknown) => void;
   }
 }
 
@@ -69,125 +57,88 @@ export function saveAdsRemoved(removed: boolean): void {
   }
 }
 
-function getMedianAdMobBridge(): MedianAdMobBridge | null {
+function getMedianAdMob(): MedianAdMobBridge | null {
   if (typeof window === 'undefined') return null;
   return window.median?.admob ?? window.gonative?.admob ?? null;
 }
 
 /**
- * Returns true when running inside a Median.co / GoNative native WebView container.
+ * Triggers a full-screen Google AdMob Interstitial ad via the Median.co JS Bridge.
+ * Safely falls back to a no-op when running in a standard web browser.
  */
-export function isMedianWebView(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (window.median || window.gonative) return true;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
-  return ua.includes('median') || ua.includes('gonative');
-}
+export function showInterstitialAd(): boolean {
+  if (loadAdsRemoved()) return false;
 
-/**
- * Strict verification that the native AdMob SDK confirmed a full rewarded ad view.
- */
-function isRewardGrantedPayload(payload: unknown): boolean {
-  if (payload === true) return true;
-  if (typeof payload === 'string') {
-    const normalized = payload.trim().toLowerCase();
-    return normalized === 'rewarded' || normalized === 'completed' || normalized === 'success';
+  const admob = getMedianAdMob();
+  if (!admob) {
+    // Web browser fallback: Median AdMob bridge not present
+    return false;
   }
-  if (payload && typeof payload === 'object') {
-    const obj = payload as Record<string, unknown>;
-    if (obj.rewarded === true || obj.earnedReward === true || obj.completed === true) {
+
+  try {
+    if (typeof admob.showInterstitial === 'function') {
+      admob.showInterstitial();
       return true;
     }
-    if (typeof obj.status === 'string') {
-      const s = obj.status.trim().toLowerCase();
-      if (s === 'rewarded' || s === 'completed' || s === 'earned') return true;
-    }
-    if (typeof obj.rewardAmount === 'number' && obj.rewardAmount > 0 && obj.dismissed !== true) {
+    if (typeof admob.showInterstitialIfReady === 'function') {
+      admob.showInterstitialIfReady();
       return true;
     }
+    if (typeof admob.showInterstitialOnNextPageLoadIfReady === 'function') {
+      admob.showInterstitialOnNextPageLoadIfReady();
+      return true;
+    }
+  } catch {
+    // Never interrupt gameplay if native bridge call fails
   }
+
   return false;
 }
 
 /**
- * Disables Median banner ads if the native AdMob bridge is present.
+ * Displays the Google AdMob Banner ad via the Median.co JS Bridge.
+ * Controlled by the `ENABLE_BANNER_AD` flag at the top of this file.
+ * Safely falls back to a no-op when running in a standard web browser.
  */
-export function disableMedianBannerIfAvailable(): void {
-  try {
-    getMedianAdMobBridge()?.banner?.disable?.();
-  } catch {
-    // Ignore if bridge method is not configured
+export function showBannerAd(): boolean {
+  if (!ENABLE_BANNER_AD || loadAdsRemoved()) return false;
+
+  const admob = getMedianAdMob();
+  if (!admob) {
+    // Web browser fallback: Median AdMob bridge not present
+    return false;
   }
+
+  try {
+    if (typeof admob.showBanner === 'function') {
+      admob.showBanner();
+      return true;
+    }
+    if (typeof admob.banner?.enable === 'function') {
+      admob.banner.enable();
+      return true;
+    }
+  } catch {
+    // Ignore bridge errors
+  }
+
+  return false;
 }
 
 /**
- * Triggers a Google AdMob Rewarded Ad via the Median.co JavaScript Bridge.
- * - Strictly resolves `{ status: 'rewarded' }` ONLY when the native SDK confirms completion.
- * - Resolves `{ status: 'failed' | 'dismissed', reason: AD_NOT_READY_MESSAGE }` on load failure,
- *   early close, missing rewarded handler in WebView, or timeout (never granting an unearned reward).
+ * Hides the Google AdMob Banner ad via the Median.co JS Bridge.
  */
-export function showMedianRewardedAd(): Promise<RewardedAdOutcome> {
-  return new Promise((resolve) => {
-    const admob = getMedianAdMobBridge();
-    const invokeRewarded =
-      admob?.rewarded?.show?.bind(admob.rewarded) ??
-      admob?.rewarded?.showIfReady?.bind(admob.rewarded) ??
-      admob?.showRewardedAd?.bind(admob) ??
-      admob?.showRewardedIfReady?.bind(admob) ??
-      null;
+export function hideBannerAd(): void {
+  const admob = getMedianAdMob();
+  if (!admob) return;
 
-    if (!invokeRewarded) {
-      resolve({ status: 'failed', reason: AD_NOT_READY_MESSAGE });
-      return;
+  try {
+    if (typeof admob.hideBanner === 'function') {
+      admob.hideBanner();
+    } else if (typeof admob.banner?.disable === 'function') {
+      admob.banner.disable();
     }
-
-    let settled = false;
-    const finish = (outcome: RewardedAdOutcome) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeoutId);
-      delete window.__eggyAdMobRewardCallback;
-      resolve(outcome);
-    };
-
-    const handleNativeResult = (payload: unknown) => {
-      if (isRewardGrantedPayload(payload)) {
-        finish({ status: 'rewarded', source: 'median' });
-      } else {
-        finish({ status: 'dismissed', reason: AD_NOT_READY_MESSAGE });
-      }
-    };
-
-    // Safety timeout in case the native WebView fails to fire a callback
-    const timeoutId = window.setTimeout(() => {
-      finish({ status: 'failed', reason: AD_NOT_READY_MESSAGE });
-    }, ADMOB_CONFIG.nativeTimeoutMs);
-
-    // Support both direct JS function callbacks and Median global callback name conventions
-    window.__eggyAdMobRewardCallback = handleNativeResult;
-
-    try {
-      const maybePromise = invokeRewarded({
-        appId: ADMOB_CONFIG.appId,
-        adUnitId: ADMOB_CONFIG.rewardedAdUnitId,
-        callback: handleNativeResult,
-      });
-
-      if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
-        (maybePromise as Promise<unknown>)
-          .then((result) => {
-            // Only settle from Promise resolution if a concrete result was returned;
-            // void-returning bridges settle via the callback instead.
-            if (result !== undefined) {
-              handleNativeResult(result);
-            }
-          })
-          .catch(() => {
-            finish({ status: 'failed', reason: AD_NOT_READY_MESSAGE });
-          });
-      }
-    } catch {
-      finish({ status: 'failed', reason: AD_NOT_READY_MESSAGE });
-    }
-  });
+  } catch {
+    // Ignore bridge errors
+  }
 }
